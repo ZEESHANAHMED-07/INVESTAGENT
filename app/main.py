@@ -1,9 +1,33 @@
+import logging
+import time
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from app.graph.builder import graph
+from app.config import settings
+from app.graph.builder import graph, llm
+from app.logging_config import setup_logging
 
-app = FastAPI(title="InvestAgent")
+logger = logging.getLogger("investagent.api")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    setup_logging()
+    if settings.startup_check:
+        try:
+            llm.invoke("Reply with the single word: ok")
+            logger.info("Startup check passed for model %s", settings.gemini_model)
+        except Exception as e:
+            raise RuntimeError(
+                f"Startup check failed for model '{settings.gemini_model}'. "
+                f"Check GOOGLE_API_KEY and GEMINI_MODEL in .env. Details: {e}"
+            ) from e
+    yield
+
+
+app = FastAPI(title="InvestAgent", lifespan=lifespan)
 
 
 class ResearchRequest(BaseModel):
@@ -17,8 +41,11 @@ def health():
 
 @app.post("/research")
 def research(req: ResearchRequest):
+    start = time.perf_counter()
     try:
         result = graph.invoke({"query": req.query})
     except Exception as e:
+        logger.exception("Research request failed")
         raise HTTPException(status_code=502, detail=f"Graph execution failed: {e}")
+    logger.info("research ok total=%.2fs", time.perf_counter() - start)
     return result
