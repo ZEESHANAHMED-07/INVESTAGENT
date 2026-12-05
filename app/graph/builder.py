@@ -8,6 +8,7 @@ from langgraph.graph import StateGraph, START, END
 from app.config import settings
 from app.graph.schemas import Plan
 from app.graph.state import ResearchState
+from app.graph.utils import text_of
 
 logger = logging.getLogger("investagent.graph")
 
@@ -58,7 +59,7 @@ def researcher(state: ResearchState) -> dict:
         "Using only general knowledge, and clearly marking anything uncertain, "
         f"summarize key points about {plan['company']} for these tasks:\n{tasks}"
     )
-    return {"findings": msg.content}
+    return {"findings": text_of(msg)}
 
 
 @timed_node
@@ -68,7 +69,7 @@ def reporter(state: ResearchState) -> dict:
         "This is educational, not investment advice.\n"
         f"Findings:\n{state['findings']}"
     )
-    return {"report": msg.content}
+    return {"report": text_of(msg)}
 
 
 def build_graph():
