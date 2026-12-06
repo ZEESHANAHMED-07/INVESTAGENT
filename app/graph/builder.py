@@ -6,23 +6,25 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.graph import StateGraph, START, END
 
 from app.config import settings
+from app.graph.pricing import summarize_prices
+from app.graph.quant_summary import summarize_indicators
 from app.graph.routing import route_next
 from app.graph.schemas import Plan
 from app.graph.state import ResearchState
 from app.graph.utils import text_of
+from app.mcp_client import ToolCallError, call_tool_sync
 
 logger = logging.getLogger("investagent.graph")
 
 llm = ChatGoogleGenerativeAI(
     model=settings.gemini_model,
     google_api_key=settings.google_api_key,
-    temperature=0,
     timeout=settings.llm_timeout_seconds,
     max_retries=settings.llm_max_retries,
 )
 planner_llm = llm.with_structured_output(Plan)
 
-SOURCES = ["financials", "price_history", "documents", "news"]
+SOURCES = ["financials", "price_history", "technical_indicators", "documents", "news"]
 
 
 def timed_node(fn):
@@ -47,7 +49,10 @@ def planner(state: ResearchState) -> dict:
     plan: Plan = planner_llm.invoke(
         "You are a research planner for an educational investment research tool. "
         "Break this request into 1-5 short research tasks and list which data "
-        "sources are needed.\n"
+        "sources are needed. Include 'technical_indicators' whenever the user asks "
+        "for technical analysis, price trends, momentum, moving averages, RSI, MACD, "
+        "or Bollinger Bands. If the company is listed on NSE and you are confident "
+        "of its ticker, give it with the .NS suffix; otherwise leave ticker null.\n"
         f"Request: {state['query']}"
     )
     return {"plan": plan.model_dump(), "findings": {}, "completed": [], "steps": 0}
@@ -91,6 +96,38 @@ def _unavailable_worker(source: str):
 
 
 @timed_node
+def worker_price_history(state: ResearchState) -> dict:
+    ticker = state["plan"].get("ticker")
+    if not ticker:
+        return _record(state, "price_history", "NOT AVAILABLE: no ticker could be determined for this company.")
+    try:
+        data = call_tool_sync("get_historical_prices", {"ticker": ticker, "period": "6mo"})
+        text = "[TOOL DATA via MCP get_historical_prices] " + summarize_prices(data)
+    except ToolCallError as e:
+        logger.warning("price_history tool failed ticker=%s error=%s", ticker, e)
+        text = f"NOT AVAILABLE: price tool failed for ticker {ticker} ({e})"
+    return _record(state, "price_history", text)
+
+
+@timed_node
+def worker_technical_indicators(state: ResearchState) -> dict:
+    ticker = state["plan"].get("ticker")
+    if not ticker:
+        return _record(
+            state,
+            "technical_indicators",
+            "NOT AVAILABLE: no ticker could be determined for this company.",
+        )
+    try:
+        data = call_tool_sync("calculate_technical_indicators", {"ticker": ticker, "period": "1y"})
+        text = "[TOOL DATA via MCP calculate_technical_indicators] " + summarize_indicators(data)
+    except ToolCallError as e:
+        logger.warning("technical_indicators tool failed ticker=%s error=%s", ticker, e)
+        text = f"NOT AVAILABLE: technical indicator tool failed for ticker {ticker} ({e})"
+    return _record(state, "technical_indicators", text)
+
+
+@timed_node
 def reporter(state: ResearchState) -> dict:
     findings = state.get("findings", {})
     missing = [s for s, t in findings.items() if t.startswith("NOT AVAILABLE")]
@@ -98,9 +135,14 @@ def reporter(state: ResearchState) -> dict:
     msg = llm.invoke(
         "Write a short structured research note with sections: Summary, Key Points, "
         "Data Gaps, Limitations. This is educational, not investment advice. "
-        "Use only the findings below. Findings marked UNVERIFIED must be described "
-        "as unverified. Explicitly list sources that were NOT AVAILABLE as data gaps; "
-        "never fill them in yourself.\n"
+        "Use only the findings below and never add numbers that are not in them. "
+        "Findings tagged TOOL DATA come from a data tool: you may state them, naming "
+        "the ticker, date range and source. Clearly state that any technical indicators "
+        "(moving averages, RSI, MACD, Bollinger Bands) are historical calculations based "
+        "on past prices, not predictions of future performance, and never give buy/sell "
+        "recommendations or price targets. Findings tagged UNVERIFIED must be "
+        "described as unverified. Explicitly list sources that were NOT AVAILABLE as "
+        "data gaps; never fill them in yourself.\n"
         f"Company: {state['plan']['company']}\n"
         f"Unavailable sources: {missing or 'none'}\n\n"
         f"{sections or '(no findings)'}"
@@ -114,7 +156,8 @@ def build_graph():
     g.add_node("supervisor", supervisor)
     g.add_node("financials", _llm_worker("financials", "Summarize key financial and profitability points."))
     g.add_node("news", _llm_worker("news", "Summarize general themes in recent news and market sentiment."))
-    g.add_node("price_history", _unavailable_worker("price_history"))
+    g.add_node("price_history", worker_price_history)
+    g.add_node("technical_indicators", worker_technical_indicators)
     g.add_node("documents", _unavailable_worker("documents"))
     g.add_node("reporter", reporter)
 
