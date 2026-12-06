@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse
 from app.config import settings
 from app.logging_config import setup_logging
 from app.quant.indicators import compute_indicators, generate_observations
+from app.rag.service import get_rag_service, log_rag_settings
 
 logger = logging.getLogger("investagent.mcp")
 
@@ -22,6 +23,7 @@ YFINANCE_SOURCE = "Yahoo Finance via yfinance (unofficial, may be delayed)"
 mcp = MCPServer("investagent-tools", version="0.1.0")
 
 TICKER_RE = re.compile(r"^[A-Z0-9.&-]{1,20}$")
+DOC_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def normalize_ticker(raw: str) -> str:
@@ -132,6 +134,62 @@ def calculate_technical_indicators(
     }
 
 
+@mcp.tool()
+def search_financial_documents(
+    query: str,
+    document_id: str | None = None,
+    top_k: int = 5,
+) -> dict:
+    """Search uploaded financial PDFs for passages relevant to a query (read-only).
+
+    Returns matching chunks with document name, page number, and similarity score,
+    or a neutral note when no passages exceed the similarity threshold.
+    """
+    start = time.perf_counter()
+    cleaned_query = query.strip() if isinstance(query, str) else ""
+    if not cleaned_query or len(cleaned_query) > 500:
+        raise ValueError("Query must be between 1 and 500 characters.")
+    if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1 or top_k > 10:
+        raise ValueError("top_k must be an integer between 1 and 10.")
+    if document_id is not None and (not isinstance(document_id, str) or not DOC_ID_RE.match(document_id)):
+        raise ValueError("Invalid document_id format.")
+
+    hits = get_rag_service().retrieve(
+        query=cleaned_query,
+        top_k=top_k,
+        document_id=document_id,
+    )
+    formatted = [
+        {
+            "document_id": h.document_id,
+            "document": h.filename,
+            "page": h.page_number,
+            "chunk_index": h.chunk_index,
+            "score": round(h.score, 4),
+            "text": h.text,
+        }
+        for h in hits
+    ]
+    note = (
+        ""
+        if formatted
+        else "No relevant passages were found in the uploaded financial documents."
+    )
+    logger.info(
+        "tool=search_financial_documents query_len=%d top_k=%d results=%d duration=%.2fs",
+        len(cleaned_query),
+        top_k,
+        len(formatted),
+        time.perf_counter() - start,
+    )
+    return {
+        "document_id": document_id,
+        "result_count": len(formatted),
+        "results": formatted,
+        "note": note,
+    }
+
+
 class BearerAuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         supplied = request.headers.get("authorization", "")
@@ -143,6 +201,7 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
 
 
 def create_app():
+    log_rag_settings(logger)
     app = mcp.streamable_http_app()
     app.add_middleware(BearerAuthMiddleware)
     return app

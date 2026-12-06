@@ -6,8 +6,10 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from app.config import settings
+from app.documents_router import router as documents_router
 from app.graph.builder import graph, llm
 from app.logging_config import setup_logging
+from app.rag.service import log_rag_settings
 
 logger = logging.getLogger("investagent.api")
 
@@ -15,6 +17,7 @@ logger = logging.getLogger("investagent.api")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
+    log_rag_settings(logger)
     if settings.startup_check:
         try:
             llm.invoke("Reply with the single word: ok")
@@ -28,6 +31,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="InvestAgent", lifespan=lifespan)
+app.include_router(documents_router)
 
 
 class ResearchRequest(BaseModel):

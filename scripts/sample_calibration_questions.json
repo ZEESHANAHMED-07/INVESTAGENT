@@ -1,0 +1,27 @@
+[
+  {
+    "question": "What was the company's revenue growth in the reported period?",
+    "expected_pages": [1, 2],
+    "answerable": true
+  },
+  {
+    "question": "What was the operating profit margin?",
+    "expected_pages": [3, 4],
+    "answerable": true
+  },
+  {
+    "question": "What did management report regarding free cash flow?",
+    "expected_pages": [5],
+    "answerable": true
+  },
+  {
+    "question": "What is the company's Mars colonization policy?",
+    "expected_pages": [],
+    "answerable": false
+  },
+  {
+    "question": "Who won the football championship last month?",
+    "expected_pages": [],
+    "answerable": false
+  }
+]

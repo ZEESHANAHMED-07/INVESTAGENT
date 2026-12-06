@@ -14,7 +14,12 @@ DataSource = Literal[
 class Plan(BaseModel):
     """Structured output of the planner node."""
 
-    company: str = Field(description="Company name the user wants researched")
+    company: str = Field(
+        description=(
+            "Company name the user wants researched, or 'the uploaded document' "
+            "if no company is named in the request"
+        )
+    )
     ticker: str | None = Field(
         default=None,
         description="NSE ticker with .NS suffix (e.g. INFY.NS) ONLY if you are confident of it, otherwise null",

@@ -6,6 +6,12 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.graph import StateGraph, START, END
 
 from app.config import settings
+from app.graph.doc_summary import (
+    build_document_query,
+    build_reporter_prompt,
+    normalize_plan_company,
+    summarize_documents,
+)
 from app.graph.pricing import summarize_prices
 from app.graph.quant_summary import summarize_indicators
 from app.graph.routing import route_next
@@ -51,11 +57,19 @@ def planner(state: ResearchState) -> dict:
         "Break this request into 1-5 short research tasks and list which data "
         "sources are needed. Include 'technical_indicators' whenever the user asks "
         "for technical analysis, price trends, momentum, moving averages, RSI, MACD, "
-        "or Bollinger Bands. If the company is listed on NSE and you are confident "
-        "of its ticker, give it with the .NS suffix; otherwise leave ticker null.\n"
+        "or Bollinger Bands. Include 'documents' whenever the user asks about annual "
+        "reports, filings, earnings releases, or uploaded PDFs/documents. If the request "
+        "names a company, set company to that name; if the request does NOT name a "
+        "company (for example, it refers generically to 'the uploaded report' or "
+        "'the document'), set company to the exact string 'the uploaded document' and "
+        "never invent a placeholder company name. If the company is listed on NSE and "
+        "you are confident of its ticker, give it with the .NS suffix; otherwise leave "
+        "ticker null.\n"
         f"Request: {state['query']}"
     )
-    return {"plan": plan.model_dump(), "findings": {}, "completed": [], "steps": 0}
+    plan_dict = plan.model_dump()
+    plan_dict["company"] = normalize_plan_company(plan_dict.get("company"))
+    return {"plan": plan_dict, "findings": {}, "completed": [], "steps": 0}
 
 
 @timed_node
@@ -87,12 +101,21 @@ def _llm_worker(source: str, instruction: str):
     return timed_node(worker)
 
 
-def _unavailable_worker(source: str):
-    def worker(state: ResearchState) -> dict:
-        return _record(state, source, "NOT AVAILABLE: no data source is connected for this yet.")
-
-    worker.__name__ = f"worker_{source}"
-    return timed_node(worker)
+@timed_node
+def worker_documents(state: ResearchState) -> dict:
+    query = build_document_query(state["plan"], state.get("query", ""))
+    try:
+        data = call_tool_sync("search_financial_documents", {"query": query, "top_k": 5})
+        summary = summarize_documents(data)
+        if summary is None:
+            note = data.get("note") or "no relevant passages found in uploaded financial documents."
+            text = f"NOT AVAILABLE: {note}"
+        else:
+            text = "[TOOL DATA via MCP search_financial_documents] " + summary
+    except ToolCallError as e:
+        logger.warning("documents tool failed error=%s", e)
+        text = f"NOT AVAILABLE: document search tool failed ({e})"
+    return _record(state, "documents", text)
 
 
 @timed_node
@@ -129,24 +152,11 @@ def worker_technical_indicators(state: ResearchState) -> dict:
 
 @timed_node
 def reporter(state: ResearchState) -> dict:
-    findings = state.get("findings", {})
-    missing = [s for s, t in findings.items() if t.startswith("NOT AVAILABLE")]
-    sections = "\n\n".join(f"## {src}\n{text}" for src, text in findings.items())
-    msg = llm.invoke(
-        "Write a short structured research note with sections: Summary, Key Points, "
-        "Data Gaps, Limitations. This is educational, not investment advice. "
-        "Use only the findings below and never add numbers that are not in them. "
-        "Findings tagged TOOL DATA come from a data tool: you may state them, naming "
-        "the ticker, date range and source. Clearly state that any technical indicators "
-        "(moving averages, RSI, MACD, Bollinger Bands) are historical calculations based "
-        "on past prices, not predictions of future performance, and never give buy/sell "
-        "recommendations or price targets. Findings tagged UNVERIFIED must be "
-        "described as unverified. Explicitly list sources that were NOT AVAILABLE as "
-        "data gaps; never fill them in yourself.\n"
-        f"Company: {state['plan']['company']}\n"
-        f"Unavailable sources: {missing or 'none'}\n\n"
-        f"{sections or '(no findings)'}"
+    prompt = build_reporter_prompt(
+        company=state["plan"]["company"],
+        findings=state.get("findings", {}),
     )
+    msg = llm.invoke(prompt)
     return {"report": text_of(msg)}
 
 
@@ -158,7 +168,7 @@ def build_graph():
     g.add_node("news", _llm_worker("news", "Summarize general themes in recent news and market sentiment."))
     g.add_node("price_history", worker_price_history)
     g.add_node("technical_indicators", worker_technical_indicators)
-    g.add_node("documents", _unavailable_worker("documents"))
+    g.add_node("documents", worker_documents)
     g.add_node("reporter", reporter)
 
     g.add_edge(START, "planner")
