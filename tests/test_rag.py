@@ -153,8 +153,8 @@ def test_chunk_page_text_validates_params():
 def test_local_vector_store_add_search_filter_delete(tmp_path):
     db_file = tmp_path / "rag.sqlite"
     store = LocalVectorStore(str(db_file))
-    doc1 = DocumentRecord("d1", "a.pdf", "2026-12-06T00:00:00+00:00", 2, 2)
-    doc2 = DocumentRecord("d2", "b.pdf", "2026-12-06T00:01:00+00:00", 1, 1)
+    doc1 = DocumentRecord("d1", "a.pdf", "2026-12-06T00:00:00+00:00", 2, 2, user_id="test-user")
+    doc2 = DocumentRecord("d2", "b.pdf", "2026-12-06T00:01:00+00:00", 1, 1, user_id="test-user")
 
     store.add_chunks(
         doc1,
@@ -167,20 +167,20 @@ def test_local_vector_store_add_search_filter_delete(tmp_path):
         [[0.8, 0.6]],
     )
 
-    assert len(store.list_documents()) == 2
-    hits = store.search([1.0, 0.0], top_k=2)
+    assert len(store.list_documents(user_id="test-user")) == 2
+    hits = store.search([1.0, 0.0], top_k=2, user_id="test-user")
     assert len(hits) == 2
     assert hits[0].document_id == "d1"
     assert hits[0].page_number == 1
     assert hits[0].score == pytest.approx(1.0)
 
-    filtered = store.search([1.0, 0.0], top_k=5, document_id="d2")
+    filtered = store.search([1.0, 0.0], top_k=5, document_id="d2", user_id="test-user")
     assert len(filtered) == 1
     assert filtered[0].filename == "b.pdf"
 
-    assert store.delete_document("d1") is True
-    assert store.delete_document("d1") is False
-    assert [d.id for d in store.list_documents()] == ["d2"]
+    assert store.delete_document("d1", user_id="test-user") is True
+    assert store.delete_document("d1", user_id="test-user") is False
+    assert [d.id for d in store.list_documents(user_id="test-user")] == ["d2"]
 
 
 # --- Upload validation & FastAPI endpoints ---
@@ -203,6 +203,11 @@ def test_service_upload_validation_and_endpoints():
         min_similarity=0.35,
     )
     app.dependency_overrides[get_rag_service] = lambda: service
+    from app.auth import current_user as _current_user
+    from app.db.repository import UserRecord as _UserRecord
+    app.dependency_overrides[_current_user] = lambda: _UserRecord(
+        id="test-user", name="Test User", api_key_hash="x", created_at="2026-12-06T00:00:00+00:00"
+    )
     client = TestClient(app)
     try:
         # Wrong magic bytes
@@ -267,6 +272,7 @@ def test_service_upload_validation_and_endpoints():
         assert client.delete(f"/documents/{doc['id']}").status_code == 404
     finally:
         app.dependency_overrides.clear()
+        app.dependency_overrides.pop(_current_user, None)
 
 
 # --- MCP tool validation & search ---
@@ -275,31 +281,31 @@ def test_service_upload_validation_and_endpoints():
 def test_mcp_search_financial_documents_validation_and_empty_note(monkeypatch):
     store = LocalVectorStore(":memory:")
     service = RagService(store=store, embedder=FakeEmbedder(), min_similarity=0.35)
-    service.ingest_pdf(_make_pdf(["Revenue growth was 15 percent."]), "report.pdf")
+    service.ingest_pdf(_make_pdf(["Revenue growth was 15 percent."]), "report.pdf", user_id="test-user")
     monkeypatch.setattr(mcp_server, "get_rag_service", lambda: service)
 
-    ok = mcp_server.search_financial_documents("revenue growth", top_k=3)
+    ok = mcp_server.search_financial_documents("revenue growth", top_k=3, user_id="test-user")
     assert ok["result_count"] == 1
     assert ok["results"][0]["document"] == "report.pdf"
     assert ok["results"][0]["page"] == 1
     assert ok["note"] == ""
 
-    empty = mcp_server.search_financial_documents("unrelated astronomy topic", top_k=3)
+    empty = mcp_server.search_financial_documents("unrelated astronomy topic", top_k=3, user_id="test-user")
     assert empty["result_count"] == 0
     assert "No relevant passages" in empty["note"]
 
     with pytest.raises(ValueError):
-        mcp_server.search_financial_documents("   ")
+        mcp_server.search_financial_documents("   ", user_id="test-user")
     with pytest.raises(ValueError):
-        mcp_server.search_financial_documents("a" * 501)
+        mcp_server.search_financial_documents("a" * 501, user_id="test-user")
     with pytest.raises(ValueError):
-        mcp_server.search_financial_documents("revenue", top_k=0)
+        mcp_server.search_financial_documents("revenue", top_k=0, user_id="test-user")
     with pytest.raises(ValueError):
-        mcp_server.search_financial_documents("revenue", top_k=11)
+        mcp_server.search_financial_documents("revenue", top_k=11, user_id="test-user")
     with pytest.raises(ValueError):
-        mcp_server.search_financial_documents("revenue", top_k=True)  # type: ignore[arg-type]
+        mcp_server.search_financial_documents("revenue", top_k=True, user_id="test-user")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
-        mcp_server.search_financial_documents("revenue", document_id="../bad")
+        mcp_server.search_financial_documents("revenue", document_id="../bad", user_id="test-user")
 
 
 # --- doc_summary, injection defense, and worker_documents ---
@@ -371,7 +377,7 @@ def test_worker_documents_success_empty_and_failure(monkeypatch):
             "note": "",
         },
     )
-    ok = builder.worker_documents({"plan": {"company": "Infosys", "tasks": ["Check revenue"]}, "findings": {}, "completed": []})
+    ok = builder.worker_documents({"user_id": "test-user", "plan": {"company": "Infosys", "tasks": ["Check revenue"]}, "findings": {}, "completed": []})
     assert ok["findings"]["documents"].startswith("[TOOL DATA via MCP search_financial_documents]")
     assert "[infy.pdf, p.2]" in ok["findings"]["documents"]
 
@@ -380,14 +386,14 @@ def test_worker_documents_success_empty_and_failure(monkeypatch):
         "call_tool_sync",
         lambda name, args: {"results": [], "note": "No relevant passages found."},
     )
-    empty = builder.worker_documents({"plan": {"company": "Infosys", "tasks": ["Check Mars"]}, "findings": {}, "completed": []})
+    empty = builder.worker_documents({"user_id": "test-user", "plan": {"company": "Infosys", "tasks": ["Check Mars"]}, "findings": {}, "completed": []})
     assert empty["findings"]["documents"].startswith("NOT AVAILABLE:")
 
     def fail_tool(name, args):
         raise ToolCallError("MCP server unreachable")
 
     monkeypatch.setattr(builder, "call_tool_sync", fail_tool)
-    err = builder.worker_documents({"plan": {"company": "Infosys", "tasks": ["Check revenue"]}, "findings": {}, "completed": []})
+    err = builder.worker_documents({"user_id": "test-user", "plan": {"company": "Infosys", "tasks": ["Check revenue"]}, "findings": {}, "completed": []})
     assert err["findings"]["documents"].startswith("NOT AVAILABLE:")
 
 
@@ -425,7 +431,7 @@ def test_relative_score_filtering_margin_single_ties_empty():
             return [1.0, 0.0]
 
     store = LocalVectorStore(":memory:")
-    doc = DocumentRecord("d1", "r.pdf", "2026-12-06T00:00:00+00:00", 4, 4)
+    doc = DocumentRecord("d1", "r.pdf", "2026-12-06T00:00:00+00:00", 4, 4, user_id="test-user")
     # Cosine scores against [1.0, 0.0]: 0.90, 0.86 (within 0.05), 0.85 (exact boundary), 0.80 (dropped)
     vectors = [
         [0.90, math.sqrt(1 - 0.90**2)],
@@ -442,19 +448,19 @@ def test_relative_score_filtering_margin_single_ties_empty():
         min_similarity=0.50,
         relative_margin=0.05,
     )
-    results = service.retrieve("test", top_k=5)
+    results = service.retrieve("test", top_k=5, user_id="test-user")
     assert [r.page_number for r in results] == [1, 2, 3]
 
     # Single result above min_similarity is kept
-    single = service.retrieve("test", top_k=1)
+    single = service.retrieve("test", top_k=1, user_id="test-user")
     assert [r.page_number for r in single] == [1]
 
     # Empty when nothing clears min_similarity
-    assert service.retrieve("test", top_k=5, min_score=0.95) == []
+    assert service.retrieve("test", top_k=5, min_score=0.95, user_id="test-user") == []
 
     # Ties at top score are all preserved up to top_k
     tie_store = LocalVectorStore(":memory:")
-    tie_doc = DocumentRecord("d2", "ties.pdf", "2026-12-06T00:00:00+00:00", 3, 3)
+    tie_doc = DocumentRecord("d2", "ties.pdf", "2026-12-06T00:00:00+00:00", 3, 3, user_id="test-user")
     tie_store.add_chunks(
         tie_doc,
         [Chunk("d2", 1, 0, "t1"), Chunk("d2", 2, 1, "t2"), Chunk("d2", 3, 2, "t3")],
@@ -466,7 +472,7 @@ def test_relative_score_filtering_margin_single_ties_empty():
         min_similarity=0.50,
         relative_margin=0.05,
     )
-    tied = tie_service.retrieve("test", top_k=2)
+    tied = tie_service.retrieve("test", top_k=2, user_id="test-user")
     assert [r.page_number for r in tied] == [1, 2]
 
 
@@ -513,7 +519,7 @@ def test_calibration_suggest_threshold_separable_and_non_separable():
     service = RagService(store=store, embedder=FakeEmbedder(), min_similarity=0.35)
     doc = service.ingest_pdf(
         _make_pdf(["Revenue growth was strong.", "Operating profit margin improved."]),
-        "sample.pdf",
+        "sample.pdf", user_id="test-user",
     )
     rows, summary = evaluate_calibration(
         service,
@@ -522,7 +528,7 @@ def test_calibration_suggest_threshold_separable_and_non_separable():
             {"question": "What was revenue growth?", "expected_pages": [1], "answerable": True},
             {"question": "What is Mars policy?", "expected_pages": [], "answerable": False},
         ],
-        top_k=3,
+        top_k=3, user_id="test-user",
     )
     report = format_calibration_report(rows, summary, top_k=3)
     assert summary.separable is True
@@ -606,19 +612,23 @@ def test_legacy_db_migration_and_embedding_mismatch_warning(tmp_path, caplog):
         document_task_type = "RETRIEVAL_DOCUMENT"
 
     store = LocalVectorStore(str(db_file))
+    _seed = sqlite3.connect(str(db_file))
+    _seed.execute("UPDATE documents SET user_id = ? WHERE id = ?", ("test-user", "legacy1"))
+    _seed.commit()
+    _seed.close()
     service = RagService(store=store, embedder=ModelAwareFakeEmbedder(), min_similarity=0.0)
 
     with caplog.at_level(logging.WARNING, logger="investagent.rag"):
-        service.retrieve("revenue", top_k=3, document_id="legacy1")
+        service.retrieve("revenue", top_k=3, document_id="legacy1", user_id="test-user")
     assert "rag embedding config mismatch doc_id=legacy1" in caplog.text
 
     caplog.clear()
-    new_doc = service.ingest_pdf(_make_pdf(["Revenue growth was 12 percent."]), "new.pdf")
+    new_doc = service.ingest_pdf(_make_pdf(["Revenue growth was 12 percent."]), "new.pdf", user_id="test-user")
     assert new_doc.embedding_model == "gemini-embedding-001"
     assert new_doc.embedding_task_type == "RETRIEVAL_DOCUMENT"
 
     with caplog.at_level(logging.WARNING, logger="investagent.rag"):
-        service.retrieve("revenue", top_k=3, document_id=new_doc.id)
+        service.retrieve("revenue", top_k=3, document_id=new_doc.id, user_id="test-user")
     assert "mismatch" not in caplog.text
 
 

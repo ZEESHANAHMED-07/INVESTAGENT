@@ -91,8 +91,8 @@ def test_offline_retrieval_recall_and_unanswerable():
         ]
     )
 
-    service.ingest_pdf(infy_pdf, "infosys_fy26.pdf")
-    service.ingest_pdf(tcs_pdf, "tcs_fy26.pdf")
+    service.ingest_pdf(infy_pdf, "infosys_fy26.pdf", user_id="test-user")
+    service.ingest_pdf(tcs_pdf, "tcs_fy26.pdf", user_id="test-user")
 
     answerable = [
         ("What was Infosys revenue growth?", ("infosys_fy26.pdf", 1)),
@@ -106,7 +106,7 @@ def test_offline_retrieval_recall_and_unanswerable():
     hits_at_1 = 0
     hits_at_3 = 0
     for question, expected in answerable:
-        results = service.retrieve(question, top_k=3)
+        results = service.retrieve(question, top_k=3, user_id="test-user")
         pairs = [(r.filename, r.page_number) for r in results]
         if pairs and pairs[0] == expected:
             hits_at_1 += 1
@@ -122,7 +122,7 @@ def test_offline_retrieval_recall_and_unanswerable():
     ]
     unanswerable_rejected = 0
     for question in unanswerable:
-        hits = service.retrieve(question, top_k=3)
+        hits = service.retrieve(question, top_k=3, user_id="test-user")
         assert hits == [], f"Expected no hits above threshold for {question!r}, got {hits}"
         unanswerable_rejected += 1
 
