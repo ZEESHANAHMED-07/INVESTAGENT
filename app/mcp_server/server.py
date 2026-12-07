@@ -15,6 +15,7 @@ from app.config import settings
 from app.logging_config import setup_logging
 from app.quant.indicators import compute_indicators, generate_observations
 from app.rag.service import get_rag_service, log_rag_settings
+from app.rag.store import LEGACY_OWNER_ID
 
 logger = logging.getLogger("investagent.mcp")
 
@@ -134,13 +135,18 @@ def calculate_technical_indicators(
     }
 
 
+# Trust boundary: this MCP server is an internal backend service protected by
+# BearerAuthMiddleware (shared MCP_API_KEY) and is never exposed directly to end users.
+# It trusts the authenticated InvestAgent API to forward the caller's verified user_id
+# and enforces per-user document isolation in the RAG store via that user_id.
 @mcp.tool()
 def search_financial_documents(
     query: str,
+    user_id: str,
     document_id: str | None = None,
     top_k: int = 5,
 ) -> dict:
-    """Search uploaded financial PDFs for passages relevant to a query (read-only).
+    """Search uploaded financial PDFs owned by ``user_id`` (read-only).
 
     Returns matching chunks with document name, page number, and similarity score,
     or a neutral note when no passages exceed the similarity threshold.
@@ -149,6 +155,8 @@ def search_financial_documents(
     cleaned_query = query.strip() if isinstance(query, str) else ""
     if not cleaned_query or len(cleaned_query) > 500:
         raise ValueError("Query must be between 1 and 500 characters.")
+    if not isinstance(user_id, str) or not DOC_ID_RE.match(user_id) or user_id == LEGACY_OWNER_ID:
+        raise ValueError("Invalid user_id format.")
     if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1 or top_k > 10:
         raise ValueError("top_k must be an integer between 1 and 10.")
     if document_id is not None and (not isinstance(document_id, str) or not DOC_ID_RE.match(document_id)):
@@ -156,6 +164,7 @@ def search_financial_documents(
 
     hits = get_rag_service().retrieve(
         query=cleaned_query,
+        user_id=user_id,
         top_k=top_k,
         document_id=document_id,
     )
@@ -176,7 +185,8 @@ def search_financial_documents(
         else "No relevant passages were found in the uploaded financial documents."
     )
     logger.info(
-        "tool=search_financial_documents query_len=%d top_k=%d results=%d duration=%.2fs",
+        "tool=search_financial_documents user_id=%s query_len=%d top_k=%d results=%d duration=%.2fs",
+        user_id,
         len(cleaned_query),
         top_k,
         len(formatted),

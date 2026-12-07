@@ -7,6 +7,8 @@ import logging
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
+from app.auth import current_user
+from app.db.repository import UserRecord
 from app.rag.extract import PdfExtractionError
 from app.rag.service import (
     FileTooLargeError,
@@ -15,7 +17,7 @@ from app.rag.service import (
     get_rag_service,
 )
 
-logger = logging.getLogger("investagent.api.documents")
+logger = logging.getLogger("investagent.api.documents") 
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -60,9 +62,10 @@ class DocumentSearchResponse(BaseModel):
 @router.post("", response_model=DocumentInfo, status_code=201)
 async def upload_document(
     file: UploadFile = File(...),
+    user: UserRecord = Depends(current_user),
     service: RagService = Depends(get_rag_service),
 ) -> DocumentInfo:
-    """Upload and index a financial PDF document."""
+    """Upload and index a financial PDF document owned by the current user."""
     filename = file.filename or ""
     limit = service.max_file_bytes
     chunks_read = bytearray()
@@ -78,7 +81,7 @@ async def upload_document(
             )
 
     try:
-        record = service.ingest_pdf(bytes(chunks_read), filename)
+        record = service.ingest_pdf(bytes(chunks_read), filename, user_id=user.id)
     except FileTooLargeError as e:
         raise HTTPException(status_code=413, detail=str(e)) from e
     except (UploadValidationError, PdfExtractionError) as e:
@@ -97,8 +100,11 @@ async def upload_document(
 
 
 @router.get("", response_model=DocumentListResponse)
-def list_documents(service: RagService = Depends(get_rag_service)) -> DocumentListResponse:
-    """List all uploaded financial documents."""
+def list_documents(
+    user: UserRecord = Depends(current_user),
+    service: RagService = Depends(get_rag_service),
+) -> DocumentListResponse:
+    """List uploaded financial documents owned by the current user."""
     docs = [
         DocumentInfo(
             id=d.id,
@@ -107,7 +113,7 @@ def list_documents(service: RagService = Depends(get_rag_service)) -> DocumentLi
             page_count=d.page_count,
             chunk_count=d.chunk_count,
         )
-        for d in service.list_documents()
+        for d in service.list_documents(user_id=user.id)
     ]
     return DocumentListResponse(documents=docs)
 
@@ -115,10 +121,11 @@ def list_documents(service: RagService = Depends(get_rag_service)) -> DocumentLi
 @router.delete("/{document_id}", response_model=DeleteDocumentResponse)
 def delete_document(
     document_id: str,
+    user: UserRecord = Depends(current_user),
     service: RagService = Depends(get_rag_service),
 ) -> DeleteDocumentResponse:
-    """Delete an uploaded document and its indexed chunks."""
-    deleted = service.delete_document(document_id)
+    """Delete an uploaded document owned by the current user."""
+    deleted = service.delete_document(document_id, user_id=user.id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Document '{document_id}' not found.")
     return DeleteDocumentResponse(id=document_id, deleted=True)
@@ -127,12 +134,17 @@ def delete_document(
 @router.post("/search", response_model=DocumentSearchResponse)
 def search_documents(
     req: DocumentSearchRequest,
+    user: UserRecord = Depends(current_user),
     service: RagService = Depends(get_rag_service),
 ) -> DocumentSearchResponse:
-    """Search indexed document chunks by semantic similarity."""
+    """Search indexed document chunks owned by the current user."""
+    if req.document_id is not None and not service.document_exists(req.document_id, user_id=user.id):
+        raise HTTPException(status_code=404, detail=f"Document '{req.document_id}' not found.")
+
     try:
         hits = service.retrieve(
             query=req.query,
+            user_id=user.id,
             top_k=req.top_k,
             document_id=req.document_id,
         )

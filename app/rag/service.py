@@ -12,7 +12,13 @@ from app.config import settings
 from app.rag.chunking import chunk_document
 from app.rag.embeddings import Embedder, GeminiEmbedder
 from app.rag.extract import extract_pdf_with_page_count
-from app.rag.store import DocumentRecord, LocalVectorStore, SearchResult, VectorStore
+from app.rag.store import (
+    LEGACY_OWNER_ID,
+    DocumentRecord,
+    LocalVectorStore,
+    SearchResult,
+    VectorStore,
+)
 
 logger = logging.getLogger("investagent.rag")
 
@@ -85,8 +91,11 @@ class RagService:
         self.min_similarity = min_similarity
         self.relative_margin = relative_margin
 
-    def ingest_pdf(self, file_bytes: bytes, filename: str) -> DocumentRecord:
-        """Validate, extract, chunk, embed, and store a financial PDF."""
+    def ingest_pdf(self, file_bytes: bytes, filename: str, user_id: str) -> DocumentRecord:
+        """Validate, extract, chunk, embed, and store a financial PDF for ``user_id``."""
+        if not user_id or not user_id.strip() or user_id.strip() == LEGACY_OWNER_ID:
+            raise ValueError("A valid user_id is required to ingest a document.")
+        owner = user_id.strip()
         safe_name = validate_pdf_upload(file_bytes, filename, max_bytes=self.max_file_bytes)
         extracted = extract_pdf_with_page_count(file_bytes, max_pages=self.max_pages)
 
@@ -104,10 +113,12 @@ class RagService:
             chunk_count=len(chunks),
             embedding_model=getattr(self.embedder, "model", ""),
             embedding_task_type=getattr(self.embedder, "document_task_type", ""),
+            user_id=owner,
         )
         self.store.add_chunks(record, chunks, vectors)
         logger.info(
-            "rag ingest ok doc_id=%s filename=%s pages=%d chunks=%d",
+            "rag ingest ok user_id=%s doc_id=%s filename=%s pages=%d chunks=%d",
+            owner,
             record.id,
             record.filename,
             record.page_count,
@@ -118,12 +129,18 @@ class RagService:
     def retrieve(
         self,
         query: str,
+        *,
+        user_id: str,
         top_k: int = 5,
         document_id: str | None = None,
         min_score: float | None = None,
         relative_margin: float | None = None,
     ) -> list[SearchResult]:
-        """Embed query, search vector store, and apply absolute + relative score filters."""
+        """Embed query, search user-owned chunks, and apply score filters."""
+        if not user_id or not user_id.strip() or user_id.strip() == LEGACY_OWNER_ID:
+            raise ValueError("A valid user_id is required to search documents.")
+        owner = user_id.strip()
+
         cleaned_query = query.strip()
         if not cleaned_query:
             raise ValueError("Search query must not be empty.")
@@ -138,7 +155,7 @@ class RagService:
         expected_model = getattr(self.embedder, "model", "")
         expected_task = getattr(self.embedder, "document_task_type", "")
         if expected_model or expected_task:
-            for doc in self.store.list_documents():
+            for doc in self.store.list_documents(owner):
                 if document_id is not None and doc.id != document_id:
                     continue
                 if doc.embedding_model != expected_model or doc.embedding_task_type != expected_task:
@@ -152,7 +169,12 @@ class RagService:
                     )
 
         q_vec = self.embedder.embed_query(cleaned_query)
-        candidates = self.store.search(q_vec, top_k=top_k, document_id=document_id)
+        candidates = self.store.search(
+            q_vec,
+            top_k=top_k,
+            user_id=owner,
+            document_id=document_id,
+        )
         above_min = [r for r in candidates if r.score >= threshold]
         if above_min:
             top_score = above_min[0].score
@@ -163,7 +185,8 @@ class RagService:
             filtered = []
 
         logger.info(
-            "rag retrieve query_len=%d top_k=%d candidates=%d returned=%d",
+            "rag retrieve user_id=%s query_len=%d top_k=%d candidates=%d returned=%d",
+            owner,
             len(cleaned_query),
             top_k,
             len(candidates),
@@ -171,12 +194,15 @@ class RagService:
         )
         return filtered
 
-    def list_documents(self) -> list[DocumentRecord]:
-        return self.store.list_documents()
+    def list_documents(self, user_id: str) -> list[DocumentRecord]:
+        return self.store.list_documents(user_id)
 
-    def delete_document(self, document_id: str) -> bool:
-        deleted = self.store.delete_document(document_id)
-        logger.info("rag delete doc_id=%s deleted=%s", document_id, deleted)
+    def document_exists(self, document_id: str, user_id: str) -> bool:
+        return self.store.get_document(document_id, user_id) is not None
+
+    def delete_document(self, document_id: str, user_id: str) -> bool:
+        deleted = self.store.delete_document(document_id, user_id)
+        logger.info("rag delete user_id=%s doc_id=%s deleted=%s", user_id, document_id, deleted)
         return deleted
 
 

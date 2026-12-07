@@ -8,6 +8,7 @@ from langgraph.graph import StateGraph, START, END
 from app.config import settings
 from app.graph.doc_summary import (
     build_document_query,
+    build_planner_prompt,
     build_reporter_prompt,
     normalize_plan_company,
     summarize_documents,
@@ -52,21 +53,12 @@ def timed_node(fn):
 
 @timed_node
 def planner(state: ResearchState) -> dict:
-    plan: Plan = planner_llm.invoke(
-        "You are a research planner for an educational investment research tool. "
-        "Break this request into 1-5 short research tasks and list which data "
-        "sources are needed. Include 'technical_indicators' whenever the user asks "
-        "for technical analysis, price trends, momentum, moving averages, RSI, MACD, "
-        "or Bollinger Bands. Include 'documents' whenever the user asks about annual "
-        "reports, filings, earnings releases, or uploaded PDFs/documents. If the request "
-        "names a company, set company to that name; if the request does NOT name a "
-        "company (for example, it refers generically to 'the uploaded report' or "
-        "'the document'), set company to the exact string 'the uploaded document' and "
-        "never invent a placeholder company name. If the company is listed on NSE and "
-        "you are confident of its ticker, give it with the .NS suffix; otherwise leave "
-        "ticker null.\n"
-        f"Request: {state['query']}"
+    prompt = build_planner_prompt(
+        query=state["query"],
+        preferences=state.get("preferences"),
+        history_context=state.get("history_context"),
     )
+    plan: Plan = planner_llm.invoke(prompt)
     plan_dict = plan.model_dump()
     plan_dict["company"] = normalize_plan_company(plan_dict.get("company"))
     return {"plan": plan_dict, "findings": {}, "completed": [], "steps": 0}
@@ -103,19 +95,37 @@ def _llm_worker(source: str, instruction: str):
 
 @timed_node
 def worker_documents(state: ResearchState) -> dict:
+    user_id = (state.get("user_id") or "").strip()
+    if not user_id:
+        return _record(
+            state,
+            "documents",
+            "NOT AVAILABLE: missing authenticated user context for document search.",
+        )
+
     query = build_document_query(state["plan"], state.get("query", ""))
+    doc_ids: list[str] = list(state.get("document_ids") or [])
     try:
-        data = call_tool_sync("search_financial_documents", {"query": query, "top_k": 5})
+        data = call_tool_sync(
+            "search_financial_documents",
+            {"query": query, "user_id": user_id, "top_k": 5},
+        )
         summary = summarize_documents(data)
         if summary is None:
             note = data.get("note") or "no relevant passages found in uploaded financial documents."
             text = f"NOT AVAILABLE: {note}"
         else:
+            doc_ids = sorted(
+                {
+                    *doc_ids,
+                    *(item["document_id"] for item in (data.get("results") or []) if "document_id" in item),
+                }
+            )
             text = "[TOOL DATA via MCP search_financial_documents] " + summary
     except ToolCallError as e:
-        logger.warning("documents tool failed error=%s", e)
+        logger.warning("documents tool failed user_id=%s error=%s", user_id, e)
         text = f"NOT AVAILABLE: document search tool failed ({e})"
-    return _record(state, "documents", text)
+    return {**_record(state, "documents", text), "document_ids": doc_ids}
 
 
 @timed_node
@@ -155,6 +165,8 @@ def reporter(state: ResearchState) -> dict:
     prompt = build_reporter_prompt(
         company=state["plan"]["company"],
         findings=state.get("findings", {}),
+        preferences=state.get("preferences"),
+        history_context=state.get("history_context"),
     )
     msg = llm.invoke(prompt)
     return {"report": text_of(msg)}

@@ -73,6 +73,7 @@ def suggest_threshold(
 
 def evaluate_calibration(
     service: RagService,
+    user_id: str,
     document_id: str,
     questions: list[dict],
     top_k: int = 5,
@@ -90,6 +91,7 @@ def evaluate_calibration(
         # Use min_score=0.0 and wide relative_margin=2.0 so raw cosine scores and hit@k are observed.
         results = service.retrieve(
             question,
+            user_id=user_id,
             top_k=top_k,
             document_id=document_id,
             min_score=0.0,
@@ -151,6 +153,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Calibrate RAG_MIN_SIMILARITY on a document using labeled questions."
     )
+    parser.add_argument("user_id", help="Owner user ID of the document")
     parser.add_argument("document_id", help="Ingested document ID to evaluate")
     parser.add_argument("questions_file", help="Path to JSON file of labeled questions")
     parser.add_argument("--top-k", type=int, default=5, help="Top-k results per query (1..10)")
@@ -160,6 +163,7 @@ def main() -> None:
     service = get_rag_service()
     rows, summary = evaluate_calibration(
         service,
+        user_id=args.user_id,
         document_id=args.document_id,
         questions=questions,
         top_k=args.top_k,

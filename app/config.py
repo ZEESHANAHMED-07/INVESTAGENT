@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     rag_max_pages: int = 200
     rag_min_similarity: float = 0.35
     rag_relative_margin: float = 0.05
+    database_url: str = ""
+    db_pool_min_size: int = 1
+    db_pool_max_size: int = 10
 
     model_config = SettingsConfigDict(env_file=".env")
 
