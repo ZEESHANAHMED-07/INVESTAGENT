@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from app.auth import current_user
+from app.config import settings
 from app.db.repository import UserRecord
 from app.rag.extract import PdfExtractionError
 from app.rag.service import (
@@ -16,6 +17,7 @@ from app.rag.service import (
     UploadValidationError,
     get_rag_service,
 )
+from app.rate_limit import rate_limit
 
 logger = logging.getLogger("investagent.api.documents") 
 
@@ -64,6 +66,7 @@ async def upload_document(
     file: UploadFile = File(...),
     user: UserRecord = Depends(current_user),
     service: RagService = Depends(get_rag_service),
+    _: None = Depends(rate_limit("documents_upload", lambda: settings.rate_limit_upload_per_window)),
 ) -> DocumentInfo:
     """Upload and index a financial PDF document owned by the current user."""
     filename = file.filename or ""
@@ -136,6 +139,7 @@ def search_documents(
     req: DocumentSearchRequest,
     user: UserRecord = Depends(current_user),
     service: RagService = Depends(get_rag_service),
+    _: None = Depends(rate_limit("documents_search", lambda: settings.rate_limit_search_per_window)),
 ) -> DocumentSearchResponse:
     """Search indexed document chunks owned by the current user."""
     if req.document_id is not None and not service.document_exists(req.document_id, user_id=user.id):

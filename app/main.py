@@ -22,6 +22,7 @@ from app.graph.builder import graph, llm
 from app.logging_config import setup_logging
 from app.me_router import router as me_router
 from app.rag.service import log_rag_settings
+from app.rate_limit import rate_limit
 
 logger = logging.getLogger("investagent.api")
 
@@ -69,6 +70,7 @@ def research(
     req: ResearchRequest,
     user: UserRecord = Depends(current_user),
     repo: Repository = Depends(get_repository),
+    _: None = Depends(rate_limit("research", lambda: settings.rate_limit_research_per_window)),
 ):
     start = time.perf_counter()
     thread_id = uuid.uuid4().hex

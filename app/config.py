@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     database_url: str = ""
     db_pool_min_size: int = 1
     db_pool_max_size: int = 10
+    rate_limit_window_seconds: int = 60
+    rate_limit_research_per_window: int = 10
+    rate_limit_upload_per_window: int = 10
+    rate_limit_search_per_window: int = 30
 
     model_config = SettingsConfigDict(env_file=".env")
 
