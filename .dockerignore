@@ -1,0 +1,17 @@
+.env*
+.venv
+.git
+.gitignore
+.agents
+.pytest_cache
+__pycache__
+**/__pycache__
+frontend
+data
+*.sqlite
+*.sqlite3
+*.db
+*.pdf
+*.PDF
+tests
+skills-lock.json
