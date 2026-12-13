@@ -67,7 +67,11 @@ def create_fastapi_app(environment: str | None = None) -> FastAPI:
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         return response
 
-    _allowed_origins = [o.strip() for o in settings.frontend_origin.split(",") if o.strip()]
+    _allowed_origins = [
+        o.strip().rstrip("/")
+        for o in settings.frontend_origin.split(",")
+        if o.strip().rstrip("/")
+    ]
     application.add_middleware(
         CORSMiddleware,
         allow_origins=_allowed_origins,
