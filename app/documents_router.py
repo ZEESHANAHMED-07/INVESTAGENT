@@ -17,7 +17,7 @@ from app.rag.service import (
     UploadValidationError,
     get_rag_service,
 )
-from app.rate_limit import rate_limit
+from app.rate_limit import daily_quota, rate_limit
 
 logger = logging.getLogger("investagent.api.documents") 
 
@@ -67,6 +67,7 @@ async def upload_document(
     user: UserRecord = Depends(current_user),
     service: RagService = Depends(get_rag_service),
     _: None = Depends(rate_limit("documents_upload", lambda: settings.rate_limit_upload_per_window)),
+    __: None = Depends(daily_quota("documents_upload", lambda: settings.daily_upload_quota)),
 ) -> DocumentInfo:
     """Upload and index a financial PDF document owned by the current user."""
     filename = file.filename or ""
@@ -89,9 +90,9 @@ async def upload_document(
         raise HTTPException(status_code=413, detail=str(e)) from e
     except (UploadValidationError, PdfExtractionError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    except Exception as e:
+    except Exception:
         logger.exception("Document ingestion failed")
-        raise HTTPException(status_code=502, detail=f"Document ingestion failed: {e}") from e
+        raise HTTPException(status_code=502, detail="Document ingestion failed. Please try again.")
 
     return DocumentInfo(
         id=record.id,
@@ -154,9 +155,9 @@ def search_documents(
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    except Exception as e:
+    except Exception:
         logger.exception("Document search failed")
-        raise HTTPException(status_code=502, detail=f"Document search failed: {e}") from e
+        raise HTTPException(status_code=502, detail="Document search failed. Please try again.")
 
     return DocumentSearchResponse(
         query=req.query,

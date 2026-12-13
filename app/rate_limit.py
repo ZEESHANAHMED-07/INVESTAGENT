@@ -7,13 +7,15 @@ import math
 import threading
 import time
 from collections import defaultdict, deque
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from fastapi import Depends, HTTPException
 
 from app.auth import current_user
 from app.config import settings
-from app.db.repository import UserRecord
+from app.db.connection import get_repository
+from app.db.repository import Repository, UserRecord
 
 logger = logging.getLogger("investagent.rate_limit")
 
@@ -84,5 +86,27 @@ def rate_limit(
             limit=limit_getter(),
             window_seconds=window_getter(),
         )
+
+    return _dependency
+
+
+def daily_quota(scope: str, limit_getter: Callable[[], int]):
+    """Build a FastAPI dependency enforcing a persistent daily per-user quota."""
+
+    def _dependency(
+        user: UserRecord = Depends(current_user),
+        repo: Repository = Depends(get_repository),
+    ) -> None:
+        limit = limit_getter()
+        if not repo.consume_daily_quota(user.id, scope, limit):
+            now = datetime.now(timezone.utc)
+            tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            retry_after = max(1, int((tomorrow - now).total_seconds()))
+            logger.warning("daily quota exceeded scope=%s user_id=%s limit=%d", scope, user.id, limit)
+            raise HTTPException(
+                status_code=429,
+                detail=f"Daily quota exceeded for {scope}.",
+                headers={"Retry-After": str(retry_after)},
+            )
 
     return _dependency

@@ -148,6 +148,14 @@ class Repository(ABC):
         """Look up a user by id."""
 
     @abstractmethod
+    def disable_user(self, name: str) -> bool:
+        """Disable a user by name so their API key is rejected; return True if updated."""
+
+    @abstractmethod
+    def consume_daily_quota(self, user_id: str, scope: str, limit: int) -> bool:
+        """Atomically increment daily usage for (user_id, scope) if below ``limit``."""
+
+    @abstractmethod
     def get_preferences(self, user_id: str) -> dict[str, Any]:
         """Return validated preferences for ``user_id`` merged with defaults."""
 
@@ -250,6 +258,39 @@ class PostgresRepository(Repository):
             disabled=bool(row[4]),
         )
 
+    def disable_user(self, name: str) -> bool:
+        with self.pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE users SET disabled = TRUE WHERE name = %s",
+                    (name,),
+                )
+                updated = cur.rowcount > 0
+            conn.commit()
+        return updated
+
+    def consume_daily_quota(self, user_id: str, scope: str, limit: int) -> bool:
+        _require_user_id(user_id)
+        if limit <= 0:
+            return True
+        today = datetime.now(timezone.utc).date().isoformat()
+        with self.pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO daily_usage (user_id, scope, usage_date, count)
+                    VALUES (%s, %s, %s, 1)
+                    ON CONFLICT (user_id, scope, usage_date)
+                    DO UPDATE SET count = daily_usage.count + 1
+                    WHERE daily_usage.count < %s
+                    RETURNING count
+                    """,
+                    (user_id, scope, today, limit),
+                )
+                row = cur.fetchone()
+            conn.commit()
+        return row is not None
+
     def get_user_by_id(self, user_id: str) -> UserRecord | None:
         _require_user_id(user_id)
         with self.pool.connection() as conn:
@@ -271,6 +312,39 @@ class PostgresRepository(Repository):
             created_at=_as_iso(row[3]),
             disabled=bool(row[4]),
         )
+
+    def disable_user(self, name: str) -> bool:
+        with self.pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE users SET disabled = TRUE WHERE name = %s",
+                    (name,),
+                )
+                updated = cur.rowcount > 0
+            conn.commit()
+        return updated
+
+    def consume_daily_quota(self, user_id: str, scope: str, limit: int) -> bool:
+        _require_user_id(user_id)
+        if limit <= 0:
+            return True
+        today = datetime.now(timezone.utc).date().isoformat()
+        with self.pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO daily_usage (user_id, scope, usage_date, count)
+                    VALUES (%s, %s, %s, 1)
+                    ON CONFLICT (user_id, scope, usage_date)
+                    DO UPDATE SET count = daily_usage.count + 1
+                    WHERE daily_usage.count < %s
+                    RETURNING count
+                    """,
+                    (user_id, scope, today, limit),
+                )
+                row = cur.fetchone()
+            conn.commit()
+        return row is not None
 
     def get_preferences(self, user_id: str) -> dict[str, Any]:
         _require_user_id(user_id)
@@ -479,6 +553,14 @@ CREATE TABLE IF NOT EXISTS research_history (
     document_ids TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS daily_usage (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    scope TEXT NOT NULL,
+    usage_date TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, scope, usage_date)
+);
 """
 
 
@@ -528,6 +610,37 @@ class SqliteRepository(Repository):
             return None
         return UserRecord(row[0], row[1], row[2], row[3], bool(row[4]))
 
+    def disable_user(self, name: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("UPDATE users SET disabled = 1 WHERE name = ?", (name,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def consume_daily_quota(self, user_id: str, scope: str, limit: int) -> bool:
+        _require_user_id(user_id)
+        if limit <= 0:
+            return True
+        today = datetime.now(timezone.utc).date().isoformat()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT count FROM daily_usage WHERE user_id = ? AND scope = ? AND usage_date = ?",
+                (user_id, scope, today),
+            ).fetchone()
+            current = int(row[0]) if row is not None else 0
+            if current >= limit:
+                return False
+            conn.execute(
+                """
+                INSERT INTO daily_usage (user_id, scope, usage_date, count)
+                VALUES (?, ?, ?, 1)
+                ON CONFLICT (user_id, scope, usage_date)
+                DO UPDATE SET count = daily_usage.count + 1
+                """,
+                (user_id, scope, today),
+            )
+            conn.commit()
+        return True
+
     def get_user_by_id(self, user_id: str) -> UserRecord | None:
         _require_user_id(user_id)
         with self._connect() as conn:
@@ -538,6 +651,37 @@ class SqliteRepository(Repository):
         if row is None:
             return None
         return UserRecord(row[0], row[1], row[2], row[3], bool(row[4]))
+
+    def disable_user(self, name: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("UPDATE users SET disabled = 1 WHERE name = ?", (name,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def consume_daily_quota(self, user_id: str, scope: str, limit: int) -> bool:
+        _require_user_id(user_id)
+        if limit <= 0:
+            return True
+        today = datetime.now(timezone.utc).date().isoformat()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT count FROM daily_usage WHERE user_id = ? AND scope = ? AND usage_date = ?",
+                (user_id, scope, today),
+            ).fetchone()
+            current = int(row[0]) if row is not None else 0
+            if current >= limit:
+                return False
+            conn.execute(
+                """
+                INSERT INTO daily_usage (user_id, scope, usage_date, count)
+                VALUES (?, ?, ?, 1)
+                ON CONFLICT (user_id, scope, usage_date)
+                DO UPDATE SET count = daily_usage.count + 1
+                """,
+                (user_id, scope, today),
+            )
+            conn.commit()
+        return True
 
     def get_preferences(self, user_id: str) -> dict[str, Any]:
         _require_user_id(user_id)

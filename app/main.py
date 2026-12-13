@@ -24,7 +24,7 @@ from app.logging_config import setup_logging
 from app.me_router import router as me_router
 from app.prices_router import router as prices_router
 from app.rag.service import log_rag_settings
-from app.rate_limit import rate_limit
+from app.rate_limit import daily_quota, rate_limit
 
 logger = logging.getLogger("investagent.api")
 
@@ -48,19 +48,41 @@ async def lifespan(app: FastAPI):
         close_pool()
 
 
-app = FastAPI(title="InvestAgent", lifespan=lifespan)
-_allowed_origins = [o.strip() for o in settings.frontend_origin.split(",") if o.strip()]
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_allowed_origins,
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "X-API-Key"],
-    expose_headers=["Retry-After"],
-)
-app.include_router(documents_router)
-app.include_router(me_router)
-app.include_router(prices_router)
+def create_fastapi_app(environment: str | None = None) -> FastAPI:
+    env = (environment if environment is not None else settings.environment).strip().lower()
+    is_prod = env == "production"
+    application = FastAPI(
+        title="InvestAgent",
+        lifespan=lifespan,
+        docs_url=None if is_prod else "/docs",
+        redoc_url=None if is_prod else "/redoc",
+        openapi_url=None if is_prod else "/openapi.json",
+    )
+
+    @application.middleware("http")
+    async def _security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        return response
+
+    _allowed_origins = [o.strip() for o in settings.frontend_origin.split(",") if o.strip()]
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=_allowed_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-API-Key"],
+        expose_headers=["Retry-After"],
+    )
+    application.include_router(documents_router)
+    application.include_router(me_router)
+    application.include_router(prices_router)
+    return application
+
+
+app = create_fastapi_app()
 
 
 @app.exception_handler(DatabaseNotConfiguredError)
@@ -83,6 +105,7 @@ def research(
     user: UserRecord = Depends(current_user),
     repo: Repository = Depends(get_repository),
     _: None = Depends(rate_limit("research", lambda: settings.rate_limit_research_per_window)),
+    __: None = Depends(daily_quota("research", lambda: settings.daily_research_quota)),
 ):
     start = time.perf_counter()
     thread_id = uuid.uuid4().hex
@@ -110,9 +133,9 @@ def research(
                 "document_ids": [],
             }
         )
-    except Exception as e:
+    except Exception:
         logger.exception("Research request failed user_id=%s thread_id=%s", user.id, thread_id)
-        raise HTTPException(status_code=502, detail=f"Graph execution failed: {e}")
+        raise HTTPException(status_code=502, detail="Research execution failed. Please try again.")
 
     plan = result.get("plan") or {}
     history_entry = HistoryRecord(

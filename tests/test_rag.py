@@ -204,10 +204,12 @@ def test_service_upload_validation_and_endpoints():
     )
     app.dependency_overrides[get_rag_service] = lambda: service
     from app.auth import current_user as _current_user
-    from app.db.repository import UserRecord as _UserRecord
-    app.dependency_overrides[_current_user] = lambda: _UserRecord(
-        id="test-user", name="Test User", api_key_hash="x", created_at="2026-12-06T00:00:00+00:00"
-    )
+    from app.db.connection import get_repository as _get_repository
+    from app.db.repository import SqliteRepository as _SqliteRepo, UserRecord as _UserRecord
+    _repo = _SqliteRepo(":memory:")
+    _u = _repo.create_user("test-user", "x")
+    app.dependency_overrides[_get_repository] = lambda: _repo
+    app.dependency_overrides[_current_user] = lambda: _u
     client = TestClient(app)
     try:
         # Wrong magic bytes
