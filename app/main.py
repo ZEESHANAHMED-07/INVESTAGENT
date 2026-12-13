@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -21,6 +22,7 @@ from app.documents_router import router as documents_router
 from app.graph.builder import graph, llm
 from app.logging_config import setup_logging
 from app.me_router import router as me_router
+from app.prices_router import router as prices_router
 from app.rag.service import log_rag_settings
 from app.rate_limit import rate_limit
 
@@ -47,8 +49,18 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="InvestAgent", lifespan=lifespan)
+_allowed_origins = [o.strip() for o in settings.frontend_origin.split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_allowed_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Key"],
+    expose_headers=["Retry-After"],
+)
 app.include_router(documents_router)
 app.include_router(me_router)
+app.include_router(prices_router)
 
 
 @app.exception_handler(DatabaseNotConfiguredError)

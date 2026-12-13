@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     rate_limit_research_per_window: int = 10
     rate_limit_upload_per_window: int = 10
     rate_limit_search_per_window: int = 30
+    frontend_origin: str = "http://localhost:3000"
 
     model_config = SettingsConfigDict(env_file=".env")
 

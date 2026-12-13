@@ -7,6 +7,7 @@ from langgraph.graph import StateGraph, START, END
 
 from app.config import settings
 from app.graph.doc_summary import (
+    assemble_grounded_report,
     build_document_query,
     build_planner_prompt,
     build_reporter_prompt,
@@ -133,9 +134,12 @@ def worker_price_history(state: ResearchState) -> dict:
     ticker = state["plan"].get("ticker")
     if not ticker:
         return _record(state, "price_history", "NOT AVAILABLE: no ticker could be determined for this company.")
+    include_note = "technical_indicators" not in (state["plan"].get("data_needed") or [])
     try:
         data = call_tool_sync("get_historical_prices", {"ticker": ticker, "period": "6mo"})
-        text = "[TOOL DATA via MCP get_historical_prices] " + summarize_prices(data)
+        text = "[TOOL DATA via MCP get_historical_prices] " + summarize_prices(
+            data, include_indicators_note=include_note
+        )
     except ToolCallError as e:
         logger.warning("price_history tool failed ticker=%s error=%s", ticker, e)
         text = f"NOT AVAILABLE: price tool failed for ticker {ticker} ({e})"
@@ -162,14 +166,15 @@ def worker_technical_indicators(state: ResearchState) -> dict:
 
 @timed_node
 def reporter(state: ResearchState) -> dict:
+    findings = state.get("findings", {})
     prompt = build_reporter_prompt(
         company=state["plan"]["company"],
-        findings=state.get("findings", {}),
+        findings=findings,
         preferences=state.get("preferences"),
         history_context=state.get("history_context"),
     )
     msg = llm.invoke(prompt)
-    return {"report": text_of(msg)}
+    return {"report": assemble_grounded_report(text_of(msg), findings)}
 
 
 def build_graph():
