@@ -284,7 +284,8 @@ class PostgresRepository(Repository):
                 )
                 for key, value in cur.fetchall():
                     if key in DEFAULT_PREFERENCES:
-                        prefs[key] = json.loads(value) if isinstance(value, str) else value
+                        # psycopg 3 automatically decodes JSONB into Python types.
+                        prefs[key] = value
         return prefs
 
     def set_preferences(self, user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
